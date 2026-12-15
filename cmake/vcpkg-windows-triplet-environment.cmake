@@ -17,7 +17,7 @@ endif()
 # SDK selection and the native compiler host are shared; PATH, INCLUDE and LIB
 # belong to each port's vcvars environment and must never cross architectures.
 set(VCPKG_ENV_PASSTHROUGH_UNTRACKED
-    WindowsSdkDir WindowsSDKVersion SNOW_MSVC_HOST_ARCHITECTURE)
+    WindowsSdkDir WindowsSDKVersion SNOW_MSVC_HOST_ARCHITECTURE SNOW_ALLOW_CI_MSVC)
 list(APPEND VCPKG_HASH_ADDITIONAL_FILES "${CMAKE_CURRENT_LIST_FILE}")
 list(APPEND VCPKG_HASH_ADDITIONAL_FILES
     "${CMAKE_CURRENT_LIST_DIR}/SnowBuildToolchain.cmake"

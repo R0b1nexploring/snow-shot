@@ -10,9 +10,11 @@
 #include "snow_shot/presentation/screenshotselectioneffectgeometry.h"
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snow_shot/presentation/screenshottextannotationrenderer.h"
+#include "snow_shot/presentation/selectionborderbeam.h"
 
 #include <QColor>
 #include <QCache>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
 #include <QMetaObject>
@@ -23,6 +25,7 @@
 #include <QRegion>
 #include "snow_shot/image/screenshotregiongeometry.h"
 #include <QSize>
+#include <QTimer>
 #include <QTransform>
 
 #include <cstddef>
@@ -217,6 +220,8 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     void setSelectionToolbarHovered(bool hovered);
     void setSelectionBorderVisible(bool visible);
     void clearSelection();
+    void syncBorderBeamAnimation();
+    void stopBorderBeamAnimation();
     void setOcrPresentation(std::shared_ptr<ScreenshotOcrPresentation> presentation,
                             OcrPresentationMode mode = OcrPresentationMode::BackgroundAndText);
     // Suppress rendering without discarding the latest presentation or filtered image.
@@ -279,6 +284,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
         bool rectangular = false;
         QPainterPath effectivePath;
         QPainterPath outlinePath;
+        QPainterPath beamPath;
         QPainterPath draftPath;
         QPainterPath maskPath;
         bool maskCacheEligible = false;
@@ -337,6 +343,12 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     [[nodiscard]] ScreenshotOcrTextLayer* ensureOcrTextLayer();
     // Keep offscreen pixels until the canvas has accounted for sampling dependencies.
     [[nodiscard]] QRegion canvasImageDamageRegion(const QRectF& canvasRect) const;
+    [[nodiscard]] bool shouldAnimateBorderBeam() const;
+    [[nodiscard]] QPainterPath
+    buildCurrentBorderBeamPath(const QTransform& canvasToViewTransform) const;
+    [[nodiscard]] QRegion computeBorderBeamDamageRegion(
+        const QRect& viewportRect, const QTransform& canvasToViewTransform) const;
+    void onBorderBeamTick();
 
     SnowCanvasWidget& m_canvas;
     QPointer<SnowCanvasWidget> m_canvasGuard;
@@ -402,6 +414,10 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     OcrPresentationMode m_ocrPresentationMode = OcrPresentationMode::BackgroundAndText;
     // The canvas owns this widget through QObject parenting.
     QPointer<ScreenshotOcrTextLayer> m_ocrTextLayer;
+    SelectionBorderBeamEffect m_borderBeamEffect;
+    QTimer m_borderBeamTimer;
+    QElapsedTimer m_borderBeamClock;
+    QRegion m_lastBorderBeamDamageRegion;
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTCANVASRENDERER_H

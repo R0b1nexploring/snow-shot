@@ -6,11 +6,35 @@ string(JSON SNOW_MSVC_COMPILER_MINIMUM GET "${_snow_build_toolchain}" msvcCompil
 string(JSON SNOW_RUST_MINIMUM GET "${_snow_build_toolchain}" rustMinimum)
 unset(_snow_build_toolchain)
 
+function(_snow_allow_ci_msvc output)
+    set(_allowed FALSE)
+    if(SNOW_ALLOW_CI_MSVC)
+        set(_allowed TRUE)
+    elseif(DEFINED ENV{SNOW_ALLOW_CI_MSVC} AND
+           "$ENV{SNOW_ALLOW_CI_MSVC}" MATCHES "^(1|[Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])$")
+        set(_allowed TRUE)
+    endif()
+    set(${output} ${_allowed} PARENT_SCOPE)
+endfunction()
+
 function(snow_require_msvc_version)
+    _snow_allow_ci_msvc(_ci_msvc_allowed)
+    set(_compiler_minimum "${SNOW_MSVC_COMPILER_MINIMUM}")
+    set(_toolset_minimum "${SNOW_MSVC_TOOLSET_MINIMUM}")
+    if(_ci_msvc_allowed)
+        set(_compiler_minimum "19.40")
+        set(_toolset_minimum "14.40")
+    endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND
-       CMAKE_CXX_COMPILER_VERSION VERSION_LESS SNOW_MSVC_COMPILER_MINIMUM)
+       CMAKE_CXX_COMPILER_VERSION VERSION_LESS _compiler_minimum)
         message(FATAL_ERROR
-            "MSVC ${SNOW_MSVC_TOOLSET_MINIMUM} or newer is required; found compiler ${CMAKE_CXX_COMPILER_VERSION}.")
+            "MSVC ${_toolset_minimum} or newer is required; found compiler ${CMAKE_CXX_COMPILER_VERSION}.")
+    endif()
+    if(_ci_msvc_allowed AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND
+       CMAKE_CXX_COMPILER_VERSION VERSION_LESS SNOW_MSVC_COMPILER_MINIMUM)
+        message(STATUS
+            "SNOW_ALLOW_CI_MSVC enabled: allowing MSVC compiler ${CMAKE_CXX_COMPILER_VERSION} "
+            "(upstream minimum ${SNOW_MSVC_COMPILER_MINIMUM}).")
     endif()
 endfunction()
 
@@ -35,6 +59,11 @@ endfunction()
 # Share selection between vcpkg's vcvars environment and its chainloaded CMake
 # toolchain so ports cannot silently compile with different MSVC versions.
 function(snow_resolve_msvc_tools_root output)
+    _snow_allow_ci_msvc(_ci_msvc_allowed)
+    set(_toolset_minimum "${SNOW_MSVC_TOOLSET_MINIMUM}")
+    if(_ci_msvc_allowed)
+        set(_toolset_minimum "14.40")
+    endif()
     set(_root "$ENV{VCToolsInstallDir}")
     if(_root STREQUAL "")
         set(_vs "$ENV{VSINSTALLDIR}")
@@ -56,7 +85,7 @@ function(snow_resolve_msvc_tools_root output)
         foreach(_candidate IN LISTS _candidates)
             get_filename_component(_version "${_candidate}" NAME)
             if(IS_DIRECTORY "${_candidate}" AND _version MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$" AND
-               NOT _version VERSION_LESS SNOW_MSVC_TOOLSET_MINIMUM)
+               NOT _version VERSION_LESS _toolset_minimum)
                 if(_root STREQUAL "" OR _version VERSION_GREATER _selected_version)
                     set(_root "${_candidate}")
                     set(_selected_version "${_version}")
@@ -68,9 +97,9 @@ function(snow_resolve_msvc_tools_root output)
     file(TO_CMAKE_PATH "${_root}" _root)
     get_filename_component(_version "${_root}" NAME)
     if(NOT IS_DIRECTORY "${_root}" OR NOT _version MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$" OR
-       _version VERSION_LESS SNOW_MSVC_TOOLSET_MINIMUM)
+       _version VERSION_LESS _toolset_minimum)
         message(FATAL_ERROR
-            "MSVC ${SNOW_MSVC_TOOLSET_MINIMUM} or newer is required; selected '${_root}'. Install the required Build Tools or set VSINSTALLDIR/VCToolsInstallDir.")
+            "MSVC ${_toolset_minimum} or newer is required; selected '${_root}'. Install the required Build Tools or set VSINSTALLDIR/VCToolsInstallDir.")
     endif()
     set(${output} "${_root}" PARENT_SCOPE)
 endfunction()

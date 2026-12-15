@@ -2602,9 +2602,14 @@ ScreenshotCanvasRenderer::ScreenshotCanvasRenderer(SnowCanvasWidget& canvas)
     m_themeConnection = QObject::connect(&adqt::theme::ThemeManager::instance(),
                                          &adqt::theme::ThemeManager::themeChanged, &canvas,
                                          [&canvas]() { canvas.update(); });
+    m_borderBeamTimer.setTimerType(Qt::PreciseTimer);
+    m_borderBeamTimer.setInterval(16);
+    QObject::connect(&m_borderBeamTimer, &QTimer::timeout, &canvas,
+                     [this]() { onBorderBeamTick(); });
 }
 
 ScreenshotCanvasRenderer::~ScreenshotCanvasRenderer() {
+    m_borderBeamTimer.stop();
     if (m_canvasGuard && m_canvasGuard->customRenderer() == this)
         m_canvasGuard->setCustomRenderer(nullptr);
     QObject::disconnect(m_themeConnection);
@@ -2622,6 +2627,7 @@ void ScreenshotCanvasRenderer::setRenderMode(RenderMode mode) {
         m_scrollingResultPreviewCanvasRect = {};
         m_scrollingCropGuides = {};
     }
+    syncBorderBeamAnimation();
     refreshBaseImageSources();
     invalidateCachedContent();
     if (m_renderMode == RenderMode::ScrollingCapture && m_ocrTextLayer != nullptr) {
@@ -3078,6 +3084,23 @@ void ScreenshotCanvasRenderer::applySelectionState(const ScreenshotSelectionVisu
 #if defined(SNOW_SHOT_BENCH_INTERNALS)
     g_selectionDamageRegion += dirtyRegion;
 #endif
+    const bool borderBeamActive =
+        m_renderMode == RenderMode::Standard && m_selectionState.present &&
+        m_selectionState.borderVisible && !m_selectionState.toolbarHovered &&
+        !SelectionBorderBeamEffect::isReducedMotionOrRemoteSession();
+    if (!m_lastBorderBeamDamageRegion.isEmpty()) {
+        dirtyRegion += m_lastBorderBeamDamageRegion;
+        m_lastBorderBeamDamageRegion = {};
+    }
+    if (borderBeamActive && m_canvas.isVisible() && m_canvas.updatesEnabled()) {
+        const QRegion nextBeamBand =
+            computeBorderBeamDamageRegion(m_canvas.rect(), canvasToViewTransform);
+        if (!nextBeamBand.isEmpty()) {
+            dirtyRegion += nextBeamBand;
+            m_lastBorderBeamDamageRegion = nextBeamBand;
+        }
+    }
+    syncBorderBeamAnimation();
     if (!dirtyRegion.isEmpty()) {
         m_canvas.update(dirtyRegion);
     }
@@ -3140,6 +3163,189 @@ void ScreenshotCanvasRenderer::clearSelection() {
     next.effectWidth = 0;
     next.effectColor = QColor(0x33, 0x33, 0x33);
     applySelectionState(next);
+}
+
+bool ScreenshotCanvasRenderer::shouldAnimateBorderBeam() const {
+    return m_canvasGuard != nullptr && m_canvas.isVisible() && m_canvas.updatesEnabled() &&
+           m_renderMode == RenderMode::Standard && m_selectionState.present &&
+           m_selectionState.borderVisible && !m_selectionState.toolbarHovered &&
+           !SelectionBorderBeamEffect::isReducedMotionOrRemoteSession();
+}
+
+QPainterPath ScreenshotCanvasRenderer::buildCurrentBorderBeamPath(
+    const QTransform& canvasToViewTransform) const {
+    if (!m_selectionState.present || !m_selectionState.bounds.isValid() ||
+        m_selectionState.bounds.isEmpty()) {
+        return {};
+    }
+    const int visibleCornerRadius =
+        m_renderMode == RenderMode::Standard ? m_selectionState.cornerRadius : 0;
+    const int borderCornerRadius = m_ocrPresentation == nullptr ? visibleCornerRadius : 0;
+    if (m_selectionViewGeometry.valid &&
+        m_selectionViewGeometry.canvasToViewTransform == canvasToViewTransform &&
+        m_selectionViewGeometry.viewportRect == m_canvas.rect() &&
+        m_selectionViewGeometry.cornerRadius == visibleCornerRadius &&
+        m_selectionViewGeometry.borderCornerRadius == borderCornerRadius) {
+        return m_selectionViewGeometry.beamPath;
+    }
+    if (m_selectionState.region.has_value()) {
+        const ScreenshotRegionGeometry& outlineSource =
+            m_selectionState.confirmedRegion.isEmpty() ? *m_selectionState.region
+                                                       : m_selectionState.confirmedRegion;
+        return canvasToViewTransform.map(screenshotRegionPath(outlineSource, borderCornerRadius));
+    }
+    if (borderCornerRadius <= 0) {
+        const QRectF effectiveRect =
+            canvasToViewTransform.mapRect(m_selectionState.bounds.normalized());
+        QPainterPath path;
+        if (finiteRect(effectiveRect) && effectiveRect.isValid() && !effectiveRect.isEmpty()) {
+            path.addRect(effectiveRect);
+        }
+        return path;
+    }
+    return selectionShapePath(m_selectionState.bounds, borderCornerRadius, canvasToViewTransform,
+                              0.0);
+}
+
+QRegion ScreenshotCanvasRenderer::computeBorderBeamDamageRegion(
+    const QRect& viewportRect, const QTransform& canvasToViewTransform) const {
+    if (viewportRect.isEmpty() || !m_selectionState.present ||
+        !m_selectionState.bounds.isValid() || m_selectionState.bounds.isEmpty() ||
+        !canvasToViewTransform.isInvertible()) {
+        return {};
+    }
+    const QRectF viewBounds =
+        canvasToViewTransform.mapRect(m_selectionState.bounds.normalized());
+    if (!finiteRect(viewBounds) || !viewBounds.isValid() || viewBounds.isEmpty()) {
+        return {};
+    }
+    const int outerMargin = m_borderBeamEffect.outerDamageMarginPx();
+    const QRect outerRect =
+        viewBounds.adjusted(-outerMargin, -outerMargin, outerMargin, outerMargin)
+            .toAlignedRect()
+            .intersected(viewportRect);
+    if (outerRect.isEmpty()) {
+        return {};
+    }
+    QRegion band(outerRect);
+
+    const int visibleCornerRadius =
+        m_renderMode == RenderMode::Standard ? m_selectionState.cornerRadius : 0;
+    const int borderCornerRadius = m_ocrPresentation == nullptr ? visibleCornerRadius : 0;
+    const qreal scale = viewScale(canvasToViewTransform);
+
+    if (!m_selectionState.region) {
+        if (borderCornerRadius <= 0) {
+            const QRect inner = interiorPixelRect(viewBounds.adjusted(1.0, 1.0, -1.0, -1.0))
+                                    .intersected(viewportRect);
+            if (inner.isValid() && !inner.isEmpty()) {
+                band -= QRegion(inner);
+            }
+        } else {
+            const qreal canvasRadius = std::min<qreal>(
+                static_cast<qreal>(borderCornerRadius),
+                std::min(m_selectionState.bounds.width(), m_selectionState.bounds.height()) * 0.5);
+            const qreal cornerInset = std::ceil(canvasRadius * scale) + 2.0;
+            const QRect innerH =
+                interiorPixelRect(viewBounds.adjusted(1.0, cornerInset, -1.0, -cornerInset))
+                    .intersected(viewportRect);
+            if (innerH.isValid() && !innerH.isEmpty()) {
+                band -= QRegion(innerH);
+            }
+            const QRect innerV =
+                interiorPixelRect(viewBounds.adjusted(cornerInset, 1.0, -cornerInset, -1.0))
+                    .intersected(viewportRect);
+            if (innerV.isValid() && !innerV.isEmpty()) {
+                band -= QRegion(innerV);
+            }
+        }
+    } else if (!m_selectionState.region->custom() &&
+               m_selectionState.region->rectCount() <= 512 &&
+               canvasToViewTransform.type() <= QTransform::TxScale) {
+        const qreal inset =
+            borderCornerRadius > 0
+                ? std::ceil(static_cast<qreal>(borderCornerRadius) * scale) + 2.0
+                : 1.0;
+        for (const QRect& rect : m_selectionState.region->rectangles()) {
+            const QRectF mapped = canvasToViewTransform.mapRect(QRectF(rect));
+            const QRect inner = interiorPixelRect(mapped.adjusted(inset, inset, -inset, -inset))
+                                    .intersected(viewportRect);
+            if (inner.isValid() && !inner.isEmpty()) {
+                band -= QRegion(inner);
+            }
+        }
+    } else {
+        const QPainterPath beamPath = buildCurrentBorderBeamPath(canvasToViewTransform);
+        const qreal insetX = viewBounds.width() * 0.25;
+        const qreal insetY = viewBounds.height() * 0.25;
+        if (insetX >= 4.0 && insetY >= 4.0) {
+            const QRectF probe = viewBounds.adjusted(insetX, insetY, -insetX, -insetY);
+            if (beamPath.contains(probe)) {
+                const QRect inner = interiorPixelRect(probe).intersected(viewportRect);
+                if (inner.isValid() && !inner.isEmpty()) {
+                    band -= QRegion(inner);
+                }
+            }
+        }
+    }
+
+    return band.intersected(viewportRect);
+}
+
+void ScreenshotCanvasRenderer::syncBorderBeamAnimation() {
+    if (!shouldAnimateBorderBeam()) {
+        stopBorderBeamAnimation();
+        return;
+    }
+    if (!m_borderBeamTimer.isActive()) {
+        const QTransform canvasToView = m_canvas.canvasToViewTransform();
+        if (m_lastBorderBeamDamageRegion.isEmpty() && canvasToView.isInvertible()) {
+            m_lastBorderBeamDamageRegion =
+                computeBorderBeamDamageRegion(m_canvas.rect(), canvasToView);
+        }
+        m_borderBeamClock.restart();
+        m_borderBeamTimer.start();
+    }
+}
+
+void ScreenshotCanvasRenderer::stopBorderBeamAnimation() {
+    m_borderBeamTimer.stop();
+    m_borderBeamEffect.clearParticles();
+    if (!m_lastBorderBeamDamageRegion.isEmpty()) {
+        const QRegion pendingErase = std::exchange(m_lastBorderBeamDamageRegion, QRegion{});
+        if (m_canvasGuard != nullptr && m_canvas.isVisible() && m_canvas.updatesEnabled()) {
+            m_canvas.update(pendingErase);
+        }
+    }
+    if (!m_selectionState.present) {
+        m_borderBeamEffect.reset();
+    }
+}
+
+void ScreenshotCanvasRenderer::onBorderBeamTick() {
+    if (!shouldAnimateBorderBeam()) {
+        stopBorderBeamAnimation();
+        return;
+    }
+    const qint64 elapsedNsecs = m_borderBeamClock.restart();
+    const double dtSec = std::clamp(static_cast<double>(elapsedNsecs) * 1.0e-9, 0.0, 0.05);
+    const QTransform canvasToView = m_canvas.canvasToViewTransform();
+    const QRect viewportRect = m_canvas.rect();
+    if (viewportRect.isEmpty() || !canvasToView.isInvertible()) {
+        return;
+    }
+    const QPainterPath beamPath = buildCurrentBorderBeamPath(canvasToView);
+    if (beamPath.isEmpty()) {
+        stopBorderBeamAnimation();
+        return;
+    }
+    m_borderBeamEffect.advance(dtSec, beamPath);
+    const QRegion currentBand = computeBorderBeamDamageRegion(viewportRect, canvasToView);
+    const QRegion dirtyRegion = m_lastBorderBeamDamageRegion | currentBand;
+    m_lastBorderBeamDamageRegion = currentBand;
+    if (!dirtyRegion.isEmpty()) {
+        m_canvas.update(dirtyRegion);
+    }
 }
 
 void ScreenshotCanvasRenderer::setOcrVisible(bool visible) {
@@ -3365,6 +3571,8 @@ void ScreenshotCanvasRenderer::releaseEffectCaches() {
 }
 
 void ScreenshotCanvasRenderer::clearRenderState() {
+    stopBorderBeamAnimation();
+    m_borderBeamEffect.reset();
     releaseEffectCaches();
     if (m_selectionState.region)
         m_selectionState.region->clearDerivedCache();
@@ -4099,6 +4307,21 @@ ScreenshotCanvasRenderer::selectionViewGeometry(const SnowCanvasRenderContext& c
                   borderCornerRadius))
             : selectionShapePath(m_selectionState.bounds, borderCornerRadius,
                                  context.canvasToViewTransform, 0.5);
+    if (m_selectionState.present) {
+        if (geometry.rectangular) {
+            if (finiteRect(geometry.effectiveRect) && geometry.effectiveRect.isValid() &&
+                !geometry.effectiveRect.isEmpty()) {
+                geometry.beamPath.addRect(geometry.effectiveRect);
+            }
+        } else if (shaped) {
+            geometry.beamPath = geometry.outlinePath;
+        } else if (borderCornerRadius == cornerRadius) {
+            geometry.beamPath = geometry.effectivePath;
+        } else {
+            geometry.beamPath = selectionShapePath(m_selectionState.bounds, borderCornerRadius,
+                                                   context.canvasToViewTransform, 0.0);
+        }
+    }
     geometry.draftPath = context.canvasToViewTransform.map(m_selectionState.draftPath);
     geometry.maskPath = {};
     if (!geometry.rectangular && geometry.effectivePath.fillRule() == Qt::OddEvenFill) {
@@ -4343,20 +4566,34 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
             painter.restore();
         }
         if (!m_selectionState.toolbarHovered && m_selectionState.borderVisible) {
-            painter.setPen(QPen(selectionAccent, kSelectionBorderWidth));
-            painter.setBrush(Qt::NoBrush);
-            // Cache in local physical-pixel coordinates. Integer-pixel moves
-            // reuse the raster; fractional moves retain their exact sample phase.
-            if (geometry.rectangular) {
-                if (geometry.outlineRect.isValid() && !geometry.outlineRect.isEmpty())
-                    painter.drawRect(geometry.outlineRect);
-            } else if (!shaped || m_selectionState.stationaryRegions ||
-                       (m_selectionState.confirmedRegion.isEmpty() && !sharedDraftOutline) ||
-                       !m_outlineCache.draw(painter, outlinePath, selectionAccent, false,
-                                            context.viewportRect)) {
-                painter.drawPath(m_selectionState.stationaryRegions
-                                     ? exposedSelectionContours(outlinePath, context.exposedRegion)
-                                     : outlinePath);
+            const bool liveWidgetRender =
+                context.purpose == SnowCanvasRenderContext::Purpose::Widget;
+            if (liveWidgetRender && !geometry.beamPath.isEmpty()) {
+                const bool staticFallback =
+                    SelectionBorderBeamEffect::isReducedMotionOrRemoteSession();
+                m_borderBeamEffect.render(painter, context.viewportRect, geometry.beamPath,
+                                          staticFallback);
+                if (painter.device() == &m_canvas && !staticFallback &&
+                    shouldAnimateBorderBeam() && !m_borderBeamTimer.isActive()) {
+                    syncBorderBeamAnimation();
+                }
+            } else {
+                painter.setPen(QPen(selectionAccent, kSelectionBorderWidth));
+                painter.setBrush(Qt::NoBrush);
+                // Cache in local physical-pixel coordinates. Integer-pixel moves
+                // reuse the raster; fractional moves retain their exact sample phase.
+                if (geometry.rectangular) {
+                    if (geometry.outlineRect.isValid() && !geometry.outlineRect.isEmpty())
+                        painter.drawRect(geometry.outlineRect);
+                } else if (!shaped || m_selectionState.stationaryRegions ||
+                           (m_selectionState.confirmedRegion.isEmpty() && !sharedDraftOutline) ||
+                           !m_outlineCache.draw(painter, outlinePath, selectionAccent, false,
+                                                context.viewportRect)) {
+                    painter.drawPath(
+                        m_selectionState.stationaryRegions
+                            ? exposedSelectionContours(outlinePath, context.exposedRegion)
+                            : outlinePath);
+                }
             }
             if (m_selectionState.highlightedRegion) {
                 QPen pen(selectionAccent, kSelectionBorderWidth);

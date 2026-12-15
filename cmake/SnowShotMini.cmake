@@ -140,11 +140,14 @@ if(WIN32)
     set(SNOW_SHOT_EXECUTABLE_NAME snow_shot)
 endif()
 
+option(SNOW_SHOT_ENABLE_MINI_UPDATER
+    "Build and package the Snow Shot Mini updater helper." ON)
+
 function(_snow_add_mini_helpers)
     # Cargo features and build-script identity change these executables. Separate
     # output roots avoid races and accidentally staging the other edition.
     set(SNOW_RUST_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-mini")
-    if(NOT APPLE)
+    if(NOT APPLE AND SNOW_SHOT_ENABLE_MINI_UPDATER)
         snow_add_rust_executable(snow-shot-mini-updater-binary
             PACKAGE snow-shot-updater MANIFEST_DIR "${_snow_shot_updater_manifest_dir}"
             OUTPUT_NAME snow-shot-updater PRODUCTION_PROFILE release-size

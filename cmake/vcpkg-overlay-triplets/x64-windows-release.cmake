@@ -1,0 +1,8 @@
+set(VCPKG_TARGET_ARCHITECTURE x64)
+set(VCPKG_CRT_LINKAGE dynamic)
+set(VCPKG_LIBRARY_LINKAGE dynamic)
+set(VCPKG_BUILD_TYPE release)
+set(VCPKG_PROVIDED_FORTRAN ON)
+set(SNOW_VCPKG_DYNAMIC_CRT ON)
+set(SNOW_ALLOW_CI_MSVC ON)
+include("${CMAKE_CURRENT_LIST_DIR}/../vcpkg-windows-triplet-environment.cmake")

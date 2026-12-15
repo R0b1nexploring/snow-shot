@@ -242,7 +242,7 @@ QVector<QStringList> editionActionPositions(QVector<QStringList> positions) {
     for (QStringList& position : positions) {
         position.removeIf([](const QString& id) {
             return !app::editionActionToolAvailable(id) ||
-                   (app::edition::isMini && id == QStringLiteral("text-recognition"));
+                   id == QStringLiteral("upload-to-cloud");
         });
     }
     positions.removeIf([](const QStringList& position) { return position.isEmpty(); });
@@ -432,9 +432,8 @@ QVector<QStringList> defaultPinnedActionToolbarPositions() {
 
 QJsonObject defaultToolbarLayout(const QVector<QStringList>& positions, bool actionTools = false) {
     return {{QStringLiteral("positions"), jsonArray(positions)},
-            {QStringLiteral("hidden"), actionTools && app::edition::isMini
-                                           ? QJsonArray{QStringLiteral("text-recognition")}
-                                           : QJsonArray()}};
+            {QStringLiteral("hidden"),
+             actionTools ? QJsonArray{QStringLiteral("upload-to-cloud")} : QJsonArray()}};
 }
 
 constexpr SchemaString kRecordingActionToolbarItemIdsData[] = {
@@ -466,7 +465,6 @@ constexpr SchemaString kSchemaStrings1[] = {u"#FFFFFF00", u"#FFCCC7FF", u"#D9F7B
                                             u"#FFF1B8FF"};
 constexpr SchemaString kHighlightColorPresets[] = {u"#FF7875FF", u"#D3F261FF", u"#69B1FFFF",
                                                    u"#FFF566FF", u"#B37FEBFF"};
-constexpr SchemaString kSchemaStrings2[] = {u"Ctrl+U"};
 constexpr ConfigurationIntegerRange kSchemaRange0{10, 100, 1};
 constexpr SchemaString kSchemaStrings3[] = {u"icon", u"toolbar"};
 constexpr SchemaAllowedValues kSchemaAllowed0 = {kSchemaStrings3, std::size(kSchemaStrings3)};
@@ -928,9 +926,9 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::StringList},
     {u"cloud_upload/configuration", factoryDefault(SchemaDefaultFactory::CloudUpload),
      ConfigurationValueKind::Structured},
-    {u"screenshot_shortcuts/upload_to_cloud", stringsDefault(kSchemaStrings2),
+    {u"screenshot_shortcuts/upload_to_cloud", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"pin_to_screen_shortcuts/upload_to_cloud", stringsDefault(kSchemaStrings2),
+    {u"pin_to_screen_shortcuts/upload_to_cloud", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"floating_toolbar/enabled", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"floating_toolbar/drop_behavior", stringDefault(u"pin_to_screen"),
@@ -991,12 +989,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      &kPowerQoSAllowedValues},
     {u"system/memory_optimization_policy", stringDefault(u"smart_control"),
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed6},
-#ifdef Q_OS_MACOS
     {u"system/auto_start_at_boot", booleanDefault(false), ConfigurationValueKind::Boolean},
-#else
-    {u"system/auto_start_at_boot", booleanDefault(true), ConfigurationValueKind::Boolean},
-#endif
-    {u"system/context_menu_mode", stringDefault(u"image_files"), ConfigurationValueKind::String,
+    {u"system/context_menu_mode", stringDefault(u"disabled"), ConfigurationValueKind::String,
      nullptr, &kSchemaAllowed7},
     {u"system/context_menu_merge", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"system/context_menu_options", stringsDefault(kMenuDefaults),
@@ -1004,10 +998,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"system/launch_as_administrator", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"mcp/enabled", booleanDefault(false), ConfigurationValueKind::Boolean},
 #ifdef Q_OS_MACOS
-    {u"updates/mode", stringDefault(u"next_launch"), ConfigurationValueKind::String, nullptr,
+    {u"updates/mode", stringDefault(u"manual"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed8},
 #else
-    {u"updates/mode", stringDefault(u"next_launch"), ConfigurationValueKind::String, nullptr,
+    {u"updates/mode", stringDefault(u"manual"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed9},
 #endif
     {u"network/proxy", stringDefault(u"none"), ConfigurationValueKind::String, nullptr,
@@ -2564,28 +2558,10 @@ normalizeToolbarLayout(const QJsonValue& value, const QStringList& itemIds,
         for (const QString& id : missingAnnotations)
             positioned.insert(id);
     }
-    if (legacyDefaults && app::edition::isMini &&
-        known.contains(QStringLiteral("text-recognition")) &&
-        !positioned.contains(QStringLiteral("text-recognition")) &&
-        !hiddenSet.contains(QStringLiteral("text-recognition"))) {
-        appendHidden({QStringLiteral("text-recognition")});
-    }
-
     if (known.contains(QStringLiteral("upload-to-cloud")) &&
         !positioned.contains(QStringLiteral("upload-to-cloud")) &&
         !hiddenSet.contains(QStringLiteral("upload-to-cloud"))) {
-        for (QStringList& position : positions) {
-            if (position.contains(QStringLiteral("save-as-file"))) {
-                position.prepend(QStringLiteral("upload-to-cloud"));
-                positioned.insert(QStringLiteral("upload-to-cloud"));
-                break;
-            }
-        }
-        if (!positioned.contains(QStringLiteral("upload-to-cloud")) &&
-            hiddenSet.contains(QStringLiteral("save-as-file"))) {
-            hidden.push_back(QStringLiteral("upload-to-cloud"));
-            hiddenSet.insert(QStringLiteral("upload-to-cloud"));
-        }
+        appendHidden({QStringLiteral("upload-to-cloud")});
     }
     if (known.contains(QStringLiteral("quick-save")) &&
         !positioned.contains(QStringLiteral("quick-save")) &&
@@ -3128,11 +3104,12 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     }
     if (key == QStringLiteral("pin_to_screen/action_tools_layout")) {
         return normalizeToolbarLayout(value, kPinnedActionToolbarItemIds,
-                                      defaultPinnedActionToolbarPositions());
+                                      defaultPinnedActionToolbarPositions(), false,
+                                      {QStringLiteral("upload-to-cloud")});
     }
     if (key == QStringLiteral("screenshot_toolbar/action_tools_layout")) {
         return normalizeToolbarLayout(value, kActionToolbarItemIds, defaultActionToolbarPositions(),
-                                      true);
+                                      true, {QStringLiteral("upload-to-cloud")});
     }
     if (key == QStringLiteral("screen_recording/action_tools_layout")) {
         return normalizeToolbarLayout(value, kRecordingActionToolbarItemIds,

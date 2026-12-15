@@ -850,6 +850,9 @@ void ScreenshotOverlayWindow::setVisible(bool visible) {
         // hide() can cancel a pending reveal while the widget is already hidden;
         // QWidget does not emit a Hide event in that case.
         retirePresentation();
+        if (m_screenshotRenderer != nullptr) {
+            m_screenshotRenderer->stopBorderBeamAnimation();
+        }
     } else if (!showingPreparedFrame) {
         static_cast<void>(beginPresentation());
     }
@@ -858,6 +861,9 @@ void ScreenshotOverlayWindow::setVisible(bool visible) {
 
 void ScreenshotOverlayWindow::hideForNativeSurfaceRelease() {
     retirePresentation();
+    if (m_screenshotRenderer != nullptr) {
+        m_screenshotRenderer->stopBorderBeamAnimation();
+    }
     setUpdatesEnabled(false);
     if (m_canvas != nullptr) {
         m_canvas->setInteractionEnabled(false);
@@ -950,6 +956,9 @@ bool ScreenshotOverlayWindow::event(QEvent* event) {
     if (event != nullptr && event->type() == QEvent::Hide) {
         retirePresentation();
         clearScrollingResultPreview();
+        if (m_screenshotRenderer != nullptr) {
+            m_screenshotRenderer->stopBorderBeamAnimation();
+        }
     }
     if (event != nullptr && (event->type() == QEvent::DevicePixelRatioChange ||
                              event->type() == QEvent::ScreenChangeInternal)) {
@@ -957,6 +966,9 @@ bool ScreenshotOverlayWindow::event(QEvent* event) {
     }
     if (event != nullptr && event->type() == QEvent::Show) {
         updateScrollingInputTransparency();
+        if (m_screenshotRenderer != nullptr) {
+            m_screenshotRenderer->syncBorderBeamAnimation();
+        }
     }
     if (event != nullptr && m_scrollingThumbnail != nullptr) {
         if (event->type() == QEvent::Hide) {
@@ -1004,11 +1016,18 @@ bool ScreenshotOverlayWindow::eventFilter(QObject* watched, QEvent* event) {
             m_eventSink.leaveEffectEditors();
         if (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide) {
             m_completionPress.reset();
-            if (event->type() == QEvent::Hide)
+            if (event->type() == QEvent::Hide) {
                 m_clickSequence.reset();
-            else
+                if (m_screenshotRenderer != nullptr) {
+                    m_screenshotRenderer->stopBorderBeamAnimation();
+                }
+            } else {
                 m_clickSequence.cancelPress();
+            }
             m_eventSink.cancelEffectDrag();
+        }
+        if (event->type() == QEvent::Show && m_screenshotRenderer != nullptr) {
+            m_screenshotRenderer->syncBorderBeamAnimation();
         }
     }
     if (watched == m_canvas && event != nullptr && event->type() == QEvent::Paint) {
